@@ -67,13 +67,40 @@ def run_process(argv: list[str], cwd: Path, timeout: int, stdin: str | None = No
     }
 
 
+def bash_executable() -> str:
+    """Pick a bash that can actually run a command.
+
+    CreateProcess searches System32 before PATH, so a bare ``bash`` on Windows
+    is the WSL launcher. That stub exits non-zero when no distribution is installed.
+    """
+    if os.name != "nt":
+        return "bash"
+    roots = [
+        os.environ.get("ProgramW6432"),
+        os.environ.get("ProgramFiles"),
+        os.environ.get("ProgramFiles(x86)"),
+        r"C:\Program Files",
+        r"C:\Program Files (x86)",
+    ]
+    seen: set[str] = set()
+    for root in roots:
+        if not root or root in seen:
+            continue
+        seen.add(root)
+        for parts in (("Git", "bin", "bash.exe"), ("Git", "usr", "bin", "bash.exe")):
+            candidate = os.path.join(root, *parts)
+            if os.path.isfile(candidate):
+                return candidate
+    return "bash"
+
+
 def shell_argv(shell: str, command: str) -> list[str]:
     if shell == "powershell":
         wrapped = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + command
         return ["powershell", "-NoProfile", "-NonInteractive", "-Command", wrapped]
     if shell == "cmd":
         return ["cmd", "/d", "/s", "/c", command]
-    return ["bash", "-lc", command]
+    return [bash_executable(), "-lc", command]
 
 
 def default_shell() -> str:
