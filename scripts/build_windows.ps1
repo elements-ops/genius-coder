@@ -3,6 +3,8 @@
 # 仓库里没有现成的 exe。请在 Windows 上运行本脚本。
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+# The runner console is still cp1252. Python must emit UTF-8 for the release manifest.
+$env:PYTHONUTF8 = "1"
 
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
@@ -93,6 +95,9 @@ $iscc = @(
 
 if ($iscc) {
     & $iscc (Join-Path $Root "packaging\genius-coder.iss")
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Inno Setup 编译失败，退出码 $LASTEXITCODE"
+    }
     Write-Host "安装包：$(Join-Path $Root 'dist\GeniusCoder-Setup.exe')"
     Write-Host "发布者：山泽野修。安装后会创建开始菜单和桌面快捷方式「天才程序员」。"
 } else {
