@@ -140,13 +140,51 @@ def _start_tray(window):
     return tray
 
 
-def _start_server(port: int):
+def configure_server_logging() -> None:
+    """Write uvicorn logs to a file. The windowed exe has no console."""
+    import logging
+
+    from genius_coder.stdio_guard import log_dir
+
+    folder = log_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(folder / "server.log", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    root = logging.getLogger()
+    if not any(getattr(item, "_genius_coder", False) for item in root.handlers):
+        handler._genius_coder = True  # type: ignore[attr-defined]
+        root.addHandler(handler)
+    if root.level == logging.NOTSET or root.level > logging.INFO:
+        root.setLevel(logging.INFO)
+
+
+def build_server(app, host: str, port: int, log_level: str = "warning"):
     import uvicorn
 
+    configure_server_logging()
+    # log_config=None skips uvicorn's default formatter, which calls sys.stdout.isatty().
+    config = uvicorn.Config(
+        app,
+        host=host,
+        port=port,
+        log_level=log_level,
+        log_config=None,
+        use_colors=False,
+    )
+    return uvicorn.Server(config)
+
+
+def self_test() -> None:
+    """Boot the local server and return. Used by the Windows release smoke test."""
+    port = pick_port()
+    server = _start_server(port)
+    server.should_exit = True
+
+
+def _start_server(port: int):
     from genius_coder.web.app import create_app
 
-    config = uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="warning")
-    server = uvicorn.Server(config)
+    server = build_server(create_app(), "127.0.0.1", port, "warning")
     threading.Thread(target=server.run, name="genius-coder-http", daemon=True).start()
     deadline = time.time() + 20
     health = f"http://127.0.0.1:{port}/api/health"

@@ -1244,6 +1244,6 @@ def _schedule_prompter(app: FastAPI):
 
 
 def serve(host: str, port: int) -> None:
-    import uvicorn
+    from genius_coder.desktop import build_server
 
-    uvicorn.run(create_app(), host=host, port=port, log_level="info")
+    build_server(create_app(), host, port, "info").run()

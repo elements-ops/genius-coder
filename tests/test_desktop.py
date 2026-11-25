@@ -45,6 +45,37 @@ def test_window_uses_the_product_title_and_dark_background():
     assert "不附带" in script
 
 
+def test_windowed_stdio_and_uvicorn_skip_default_formatter(monkeypatch, tmp_path):
+    import sys
+
+    from uvicorn.logging import DefaultFormatter
+
+    from genius_coder.desktop import build_server
+    from genius_coder.stdio_guard import ensure_stdio
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    old_out, old_err = sys.stdout, sys.stderr
+    sys.stdout = None
+    try:
+        DefaultFormatter()
+        raise AssertionError("默认格式化器应在 stdout 为 None 时失败")
+    except AttributeError:
+        pass
+    finally:
+        sys.stdout = old_out
+    sys.stdout = None
+    sys.stderr = None
+    try:
+        ensure_stdio()
+        assert sys.stdout is not None and sys.stdout.isatty() is False
+        assert sys.stderr is not None and sys.stderr.isatty() is False
+        server = build_server(lambda: None, "127.0.0.1", 9, "warning")
+        assert server.config.log_config is None
+        assert server.config.use_colors is False
+    finally:
+        sys.stdout, sys.stderr = old_out, old_err
+
+
 def _white_fraction(image: Image.Image) -> float:
     rgb = image.convert("RGB")
     white = sum(1 for r, g, b in rgb.get_flattened_data() if r > 235 and g > 235 and b > 235)

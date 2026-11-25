@@ -4,7 +4,7 @@
 
 #define MyAppName "天才程序员"
 #define MyAppPublisher "山泽野修"
-#define MyAppVersion "0.7.0"
+#define MyAppVersion "0.7.1"
 #define MyAppExeName "GeniusCoder.exe"
 
 [Setup]

@@ -56,6 +56,27 @@ jobs:
           GENIUS_CODER_SIGN_THUMBPRINT: ${{ secrets.GENIUS_CODER_SIGN_THUMBPRINT }}
         run: ./scripts/build_windows.ps1
 
+      - name: 冒烟测试窗口程序
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $exe = Join-Path (Get-Location) "dist\GeniusCoder.exe"
+          if (-not (Test-Path $exe)) { Write-Error "没有找到 $exe"; exit 1 }
+          $proc = Start-Process -FilePath $exe -ArgumentList "--self-test" -PassThru -WindowStyle Hidden
+          if (-not $proc.WaitForExit(45000)) {
+            try { Stop-Process -Id $proc.Id -Force } catch {}
+            Write-Error "GeniusCoder.exe --self-test 在 45 秒内没有退出"
+            exit 1
+          }
+          $crash = Join-Path $env:LOCALAPPDATA "GeniusCoder\logs\crash.log"
+          $stdio = Join-Path $env:LOCALAPPDATA "GeniusCoder\logs\stdio.log"
+          if (Test-Path $crash) { Write-Host "---- crash.log ----"; Get-Content $crash -Tail 80 }
+          if (Test-Path $stdio) { Write-Host "---- stdio.log ----"; Get-Content $stdio -Tail 40 }
+          if ($proc.ExitCode -ne 0) {
+            Write-Error "GeniusCoder.exe --self-test 退出码 $($proc.ExitCode)"
+            exit $proc.ExitCode
+          }
+
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:

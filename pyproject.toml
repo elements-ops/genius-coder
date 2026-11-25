@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "genius-coder"
-version = "0.7.0"
+version = "0.7.1"
 description = "天才程序员 GeniusCoder — 运行在本机的编程向 AI 代理"
 readme = "README.md"
 requires-python = ">=3.11"
