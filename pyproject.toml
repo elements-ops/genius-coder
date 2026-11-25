@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "genius-coder"
+version = "0.6.0"
+description = "天才程序员 GeniusCoder — 运行在本机的编程向 AI 代理"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "山泽野修" }]
+keywords = ["genius-coder", "agent", "windows", "cli", "天才程序员"]
+classifiers = [
+    "Environment :: Win32 (MS Windows)",
+    "Natural Language :: Chinese (Simplified)",
+    "Operating System :: Microsoft :: Windows :: Windows 10",
+    "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development",
+]
+dependencies = [
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+    "httpx>=0.27.0",
+    "pydantic>=2.6.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "paramiko>=3.4.0",
+    "keyring>=25.0.0",
+    "psutil>=6.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0", "pillow>=10.0.0"]
+pack = ["pyinstaller>=6.0.0"]
+desktop = ["pywebview>=5.1", "pystray>=0.19.5", "pillow>=10.0.0"]
+browser = ["playwright>=1.48.0"]
+
+[project.scripts]
+genius-coder = "genius_coder.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+genius_coder = ["web/static/*", "assets/*", "skillpacks/**/*", "locales/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

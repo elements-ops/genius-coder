@@ -1,0 +1,75 @@
+# 在 Windows 上测试、打包，并在打 tag 时发布给应用内更新。
+# Origin 当前没有 Windows runner（Depot / EngFlow 只有 Linux，也没有已连接的自建 Windows 机器）。
+# 这份工作流留给仓库镜像到 GitHub 之后使用。在那之前它不会运行，也不会产生可下载的 exe。
+
+name: Windows 安装包
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: 测试并打包
+    runs-on: windows-latest
+    steps:
+      - name: 取出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 运行测试
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,desktop]"
+          python -m pytest
+
+      - name: 安装 Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: 打包 exe 和安装包
+        shell: pwsh
+        env:
+          GENIUS_CODER_SIGN_PFX_BASE64: ${{ secrets.GENIUS_CODER_SIGN_PFX_BASE64 }}
+          GENIUS_CODER_SIGN_PASSWORD: ${{ secrets.GENIUS_CODER_SIGN_PASSWORD }}
+          GENIUS_CODER_SIGN_THUMBPRINT: ${{ secrets.GENIUS_CODER_SIGN_THUMBPRINT }}
+        run: ./scripts/build_windows.ps1
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: genius-coder-windows
+          if-no-files-found: error
+          path: |
+            dist/GeniusCoder.exe
+            dist/GeniusCoder.exe.sha256
+            dist/GeniusCoder-Setup.exe
+            dist/GeniusCoder-Setup.exe.sha256
+            dist/manifest.json
+
+      - name: 发布到 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "天才程序员 $tag" --notes-file dist/manifest.json
+          }
+          gh release upload $tag --clobber `
+            dist/GeniusCoder.exe `
+            dist/GeniusCoder.exe.sha256 `
+            dist/GeniusCoder-Setup.exe `
+            dist/GeniusCoder-Setup.exe.sha256 `
+            dist/manifest.json

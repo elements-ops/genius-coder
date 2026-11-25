@@ -1,0 +1,41 @@
+{
+  "provider": {
+    "preset": "deepseek",
+    "kind": "openai",
+    "base_url": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "api_key_optional": false,
+    "max_tokens": 4096,
+    "temperature": 0.2
+  },
+  "safety": {
+    "mode": "confirm",
+    "file_scope": "workspace",
+    "hard_deny_requires_confirm": true,
+    "command_timeout_sec": 120,
+    "ssh_strict_host_key": true
+  },
+  "memory": {
+    "embedding_base_url": null,
+    "embedding_model": null,
+    "embedding_api_key_env": null
+  },
+  "servers": [
+    {
+      "name": "lab",
+      "host": "10.0.0.8",
+      "user": "ubuntu",
+      "port": 22,
+      "auth": "key",
+      "key_path": "~/.ssh/id_ed25519",
+      "notes": "实验机。密码不要写在这个文件里。"
+    }
+  ],
+  "toolchain_installer": "auto",
+  "toolchain_confirm": true,
+  "web_host": "127.0.0.1",
+  "web_port": 47621,
+  "max_agent_steps": 24,
+  "workspace": null
+}

@@ -1,0 +1,10 @@
+{
+  "name": "genius-coder-web",
+  "private": true,
+  "scripts": {
+    "dev": "echo 用 index.html 直接预览，或自行接入 Vite"
+  },
+  "dependencies": {
+    "vue": "^3.5.0"
+  }
+}

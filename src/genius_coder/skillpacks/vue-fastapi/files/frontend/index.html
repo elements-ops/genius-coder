@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>天才程序员模板</title>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+  <div id="app">{{ message }}</div>
+  <script>
+    Vue.createApp({ data: () => ({ message: "你好，这是 Vue + FastAPI 模板。" }) }).mount("#app")
+  </script>
+</body>
+</html>

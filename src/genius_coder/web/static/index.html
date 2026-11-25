@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>天才程序员 · GeniusCoder</title>
+  <link rel="icon" href="/assets/logo-icon.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="splash" role="status" aria-label="天才程序员">
+    <img src="/assets/logo-full.png" alt="天才程序员" />
+  </div>
+  <header class="top">
+    <div class="brand">
+      <img class="mark" src="/assets/logo-icon.png" alt="" width="64" height="64" />
+      <div>
+        <h1 id="title">天才程序员</h1>
+        <p class="sub" id="subtitle">GeniusCoder · 山泽野修</p>
+      </div>
+    </div>
+    <div class="top-meta">
+      <button type="button" id="lang-toggle" class="lang-toggle">English</button>
+      <span class="pill" id="mode-pill">确认模式</span>
+      <span class="version" id="version-pill"></span>
+    </div>
+  </header>
+  <div class="shell">
+    <nav class="nav" id="nav">
+      <button type="button" data-view="chat" data-i18n="nav.chat" class="active">对话</button>
+      <button type="button" data-view="knowledge" data-i18n="nav.knowledge">知识库</button>
+      <button type="button" data-view="costs" data-i18n="nav.costs">费用</button>
+      <button type="button" data-view="memory" data-i18n="nav.memory">记忆</button>
+      <button type="button" data-view="servers" data-i18n="nav.servers">服务器</button>
+      <button type="button" data-view="tools" data-i18n="nav.tools">工具链</button>
+      <button type="button" data-view="local" data-i18n="nav.local">本地模型</button>
+      <button type="button" data-view="skills" data-i18n="nav.skills">技能</button>
+      <button type="button" data-view="plugins" data-i18n="nav.plugins">插件</button>
+      <button type="button" data-view="monitor" data-i18n="nav.monitor">监控</button>
+      <button type="button" data-view="team" data-i18n="nav.team">协作</button>
+      <button type="button" data-view="settings" data-i18n="nav.settings">设置</button>
+      <button type="button" data-view="maintain" data-i18n="nav.maintain">维护</button>
+      <button type="button" data-view="audit" data-i18n="nav.audit">审计</button>
+      <button type="button" data-view="about" data-i18n="nav.about">关于</button>
+    </nav>
+    <main id="main"></main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
