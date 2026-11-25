@@ -148,6 +148,8 @@ def test_review_ranks_findings_and_hook_waits(tmp_path: Path):
 
 
 def test_release_version_follows_the_tag(monkeypatch):
+    monkeypatch.delenv("GITHUB_REF", raising=False)
+    monkeypatch.delenv("GITHUB_REF_NAME", raising=False)
     assert release_version("0.6.0") == "0.6.0"
     monkeypatch.setenv("GITHUB_REF", "refs/tags/v0.7.0")
     monkeypatch.setenv("GITHUB_REF_NAME", "v0.7.0")
