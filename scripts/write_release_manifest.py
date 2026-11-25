@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-from genius_coder.updates import write_release_manifest
+from genius_coder.updates import release_version, write_release_manifest
 
 
 def main() -> None:
@@ -19,7 +19,7 @@ def main() -> None:
     args = parser.parse_args()
     manifest = write_release_manifest(
         Path(args.dist),
-        version=args.version,
+        version=release_version(args.version),
         url=args.url,
         installer_url=args.installer_url,
         notes=args.notes,

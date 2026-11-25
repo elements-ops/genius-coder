@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -13,6 +14,17 @@ from genius_coder.branding import VERSION
 from genius_coder.config import UpdateConfig
 
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+def release_version(requested: str) -> str:
+    """On a tag build, the manifest version is the tag, not a stale branding constant."""
+    ref = os.environ.get("GITHUB_REF") or ""
+    name = os.environ.get("GITHUB_REF_NAME") or ""
+    if ref.startswith("refs/tags/") and name.startswith("v"):
+        tag = name[1:]
+        if re.fullmatch(r"\d+\.\d+\.\d+", tag):
+            return tag
+    return requested
 
 
 def parse_version(value: str) -> tuple[int, int, int]:

@@ -94,7 +94,7 @@ function setView(next) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
-  const renderers = { chat: renderChat, knowledge: renderKnowledge, costs: renderCosts, memory: renderMemory, servers: renderServers, tools: renderTools, local: renderLocal, skills: renderSkills, plugins: renderPlugins, monitor: renderMonitor, team: renderTeam, settings: renderSettings, maintain: renderMaintain, audit: renderAudit, about: renderAbout };
+  const renderers = { chat: renderChat, knowledge: renderKnowledge, costs: renderCosts, memory: renderMemory, servers: renderServers, deploy: renderDeploy, schedule: renderSchedule, review: renderReview, tools: renderTools, local: renderLocal, skills: renderSkills, plugins: renderPlugins, monitor: renderMonitor, team: renderTeam, settings: renderSettings, maintain: renderMaintain, audit: renderAudit, about: renderAbout };
   renderers[view]();
 }
 
@@ -1023,6 +1023,123 @@ async function renderAudit() {
       el("pre", {}, [event.summary || ""]),
     ]));
   }
+}
+
+async function renderDeploy() {
+  main.replaceChildren();
+  main.append(el("h2", {}, [t("deploy.title")]), el("p", { class: "lead" }, [t("deploy.lead")]));
+  const appName = el("input", { placeholder: t("deploy.app_ph") });
+  const server = el("input", { placeholder: t("deploy.server_ph") });
+  const domain = el("input", { placeholder: t("deploy.domain_ph") });
+  const email = el("input", { placeholder: t("deploy.email_ph") });
+  const box = el("div");
+  async function preview() {
+    const plan = await api("/api/deploy/preview", { method: "POST", body: JSON.stringify({ app: appName.value.trim(), server: server.value.trim(), domain: domain.value.trim(), email: email.value.trim() }) });
+    box.replaceChildren(el("pre", {}, [JSON.stringify(plan, null, 2)]));
+    return plan;
+  }
+  main.append(
+    el("div", { class: "stack card" }, [appName, server, domain, email, el("div", { class: "row" }, [
+      el("button", { class: "ghost", type: "button", onclick: () => preview().catch((error) => box.replaceChildren(el("div", { class: "banner" }, [error.message]))) }, [t("deploy.preview")]),
+      el("button", { class: "primary", type: "button", onclick: async () => {
+        const plan = await preview();
+        if (!plan.needs_confirm) return;
+        if (!window.confirm(t("deploy.confirm"))) return;
+        const done = await api("/api/deploy/apply", { method: "POST", body: JSON.stringify({ app: appName.value.trim(), server: server.value.trim(), domain: domain.value.trim(), email: email.value.trim(), confirmed: true }) });
+        box.replaceChildren(el("pre", {}, [JSON.stringify(done, null, 2)]));
+      } }, [t("deploy.apply")]),
+      el("button", { class: "danger", type: "button", onclick: async () => {
+        const plan = await api("/api/deploy/rollback", { method: "POST", body: JSON.stringify({ app: appName.value.trim(), server: server.value.trim(), confirmed: false }) });
+        if (!plan.needs_confirm || !window.confirm(t("deploy.rollback_confirm", { command: plan.command || "" }))) {
+          box.replaceChildren(el("pre", {}, [JSON.stringify(plan, null, 2)]));
+          return;
+        }
+        const done = await api("/api/deploy/rollback", { method: "POST", body: JSON.stringify({ app: appName.value.trim(), server: server.value.trim(), confirmed: true }) });
+        box.replaceChildren(el("pre", {}, [JSON.stringify(done, null, 2)]));
+      } }, [t("deploy.rollback")]),
+    ])]),
+    box,
+  );
+}
+
+async function renderSchedule() {
+  main.replaceChildren();
+  main.append(el("h2", {}, [t("schedule.title")]), el("p", { class: "lead" }, [t("schedule.lead")]));
+  const data = await api("/api/schedules");
+  const list = el("div");
+  if (!data.jobs.length) list.append(el("div", { class: "empty" }, [t("schedule.empty")]));
+  for (const job of data.jobs) {
+    list.append(el("article", { class: "card" }, [
+      el("strong", {}, [`${job.name} · ${job.kind} · ${job.cron}`]),
+      el("div", { class: "muted" }, [job.prompt || job.remote_path || ""]),
+      el("button", { class: "ghost", type: "button", onclick: async () => { await api(`/api/schedules/${job.id}`, { method: "DELETE" }); renderSchedule(); } }, [t("schedule.remove")]),
+    ]));
+  }
+  const name = el("input", { placeholder: t("schedule.name_ph") });
+  const kind = el("select", {}, [
+    el("option", { value: "backup" }, [t("schedule.kind.backup")]),
+    el("option", { value: "audit" }, [t("schedule.kind.audit")]),
+    el("option", { value: "prompt" }, [t("schedule.kind.prompt")]),
+  ]);
+  const cron = el("input", { placeholder: "0 3 * * *", value: "0 3 * * *" });
+  const server = el("input", { placeholder: t("schedule.server_ph") });
+  const prompt = el("textarea", { placeholder: t("schedule.prompt_ph") });
+  const history = await api("/api/schedules/history");
+  const past = el("div");
+  for (const row of history.history || []) {
+    past.append(el("article", { class: "card" }, [
+      el("strong", {}, [`${row.name} · ${row.ok ? "OK" : "FAIL"}`]),
+      el("div", {}, [row.summary || ""]),
+      el("div", { class: "muted" }, [row.ts || ""]),
+    ]));
+  }
+  main.append(
+    list,
+    el("div", { class: "stack card" }, [
+      name, kind, cron, server, prompt,
+      el("button", { class: "primary", type: "button", onclick: async () => {
+        await api("/api/schedules", { method: "POST", body: JSON.stringify({ name: name.value.trim(), kind: kind.value, cron: cron.value.trim(), server: server.value.trim(), prompt: prompt.value.trim(), channels: ["gui", "tray", "telegram", "qq", "wecom"] }) });
+        renderSchedule();
+      } }, [t("schedule.add")]),
+    ]),
+    el("h3", {}, [t("schedule.history")]),
+    past,
+    el("button", { class: "ghost", type: "button", onclick: async () => {
+      const plan = await api("/api/schedules/register", { method: "POST", body: JSON.stringify({ confirmed: false }) });
+      if (!window.confirm(t("schedule.register_confirm"))) return;
+      const done = await api("/api/schedules/register", { method: "POST", body: JSON.stringify({ confirmed: true }) });
+      alert(done.error || (plan.argv || []).join(" "));
+    } }, [t("schedule.register")]),
+  );
+}
+
+async function renderReview() {
+  main.replaceChildren();
+  main.append(el("h2", {}, [t("review.title")]), el("p", { class: "lead" }, [t("review.lead")]));
+  const box = el("div");
+  main.append(box, el("div", { class: "row" }, [
+    el("button", { class: "primary", type: "button", onclick: async () => {
+      const report = await api("/api/review", { method: "POST", body: JSON.stringify({ use_model: true }) });
+      box.replaceChildren();
+      if (report.empty) box.append(el("div", { class: "empty" }, [t("review.empty")]));
+      for (const item of report.findings || []) {
+        box.append(el("article", { class: "card" }, [
+          el("strong", { class: "sev-" + item.severity }, [`${item.severity} · ${item.source} · ${item.title}`]),
+          el("div", { class: "muted" }, [`${item.file || ""}${item.line ? ":" + item.line : ""}`]),
+          el("div", {}, [item.detail || ""]),
+        ]));
+      }
+      if (report.missing_tools && report.missing_tools.length) {
+        box.append(el("p", { class: "muted" }, [t("review.missing", { tools: report.missing_tools.join(", ") })]));
+      }
+    } }, [t("review.run")]),
+    el("button", { class: "ghost", type: "button", onclick: async () => {
+      const plan = await api("/api/review/hook", { method: "POST", body: JSON.stringify({ confirmed: false }) });
+      if (!plan.needs_confirm || !window.confirm(t("review.hook_confirm"))) return;
+      const done = await api("/api/review/hook", { method: "POST", body: JSON.stringify({ confirmed: true }) });
+      alert(done.error || done.path || "");
+    } }, [t("review.hook")]),
+  ]));
 }
 
 function dismissSplash() {

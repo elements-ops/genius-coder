@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import sys
 
@@ -728,7 +729,13 @@ def server_watch() -> None:
 
 
 local_app = typer.Typer(help="检测本机并配置 Ollama 模型。")
+deploy_app = typer.Typer(help="把本地项目部署到已保存的服务器。")
+schedule_app = typer.Typer(help="按 cron 运行备份、漏洞扫描和自定义提示。")
+review_app = typer.Typer(help="审查暂存改动，并可安装 pre-commit 钩子。")
 app.add_typer(local_app, name="local")
+app.add_typer(deploy_app, name="deploy")
+app.add_typer(schedule_app, name="schedule")
+app.add_typer(review_app, name="review")
 
 
 @local_app.command("status")
@@ -764,6 +771,198 @@ def local_setup_cmd(
         console.print(f"[red]{result.get('error')}[/red]")
         raise typer.Exit(code=1)
     console.print(t("local.ready"))
+
+
+def _workspace_or_cwd(workspace: str | None):
+    from pathlib import Path
+
+    return Path(workspace).expanduser().resolve() if workspace else Path.cwd()
+
+
+def _ssh_pair(name: str):
+    from genius_coder.config import find_server
+    from genius_coder.sshutil import run_remote, upload
+
+    config = load_config()
+    server = find_server(config, name)
+    if server is None:
+        console.print(f"[red]没有名为 {name} 的服务器。[/red]")
+        raise typer.Exit(code=1)
+
+    def remote(command: str) -> dict:
+        return run_remote(server, config, command, timeout=config.safety.command_timeout_sec)
+
+    def uploader(local, remote_path: str) -> None:
+        upload(server, config, local, remote_path)
+
+    return remote, uploader
+
+
+@deploy_app.command("preview")
+def deploy_preview(
+    app_name: str = typer.Option(..., "--app"),
+    server: str = typer.Option(..., "--server"),
+    workspace: str | None = typer.Option(None, "--workspace", "-w"),
+    domain: str = typer.Option("", "--domain"),
+    email: str = typer.Option("", "--email"),
+    port: int | None = typer.Option(None, "--port"),
+) -> None:
+    """预览部署步骤，不连接服务器。"""
+    _prepare_console()
+    from genius_coder.deploy import build_plan
+
+    plan = build_plan(_workspace_or_cwd(workspace), app_name=app_name, server=server, domain=domain, email=email, port=port)
+    console.print_json(json.dumps(plan, ensure_ascii=False))
+    if not plan.get("ok"):
+        raise typer.Exit(code=1)
+
+
+@deploy_app.command("apply")
+def deploy_apply(
+    app_name: str = typer.Option(..., "--app"),
+    server: str = typer.Option(..., "--server"),
+    workspace: str | None = typer.Option(None, "--workspace", "-w"),
+    domain: str = typer.Option("", "--domain"),
+    email: str = typer.Option("", "--email"),
+    port: int | None = typer.Option(None, "--port"),
+    yes: bool = typer.Option(False, "--yes", help="确认后才会真正部署"),
+) -> None:
+    """确认后通过 SSH 部署。未确认时只打印计划。"""
+    _prepare_console()
+    from genius_coder.deploy import apply_plan
+
+    remote = uploader = None
+    if yes:
+        remote, uploader = _ssh_pair(server)
+    plan = apply_plan(
+        _workspace_or_cwd(workspace),
+        app_name=app_name,
+        server=server,
+        domain=domain,
+        email=email,
+        port=port,
+        confirmed=yes,
+        remote=remote,
+        uploader=uploader,
+    )
+    console.print_json(json.dumps(plan, ensure_ascii=False))
+    if not plan.get("ok") or (yes and not plan.get("applied")):
+        raise typer.Exit(code=1)
+
+
+@deploy_app.command("rollback")
+def deploy_rollback(
+    app_name: str = typer.Option(..., "--app"),
+    server: str = typer.Option(..., "--server"),
+    yes: bool = typer.Option(False, "--yes"),
+) -> None:
+    """回滚到上一版。未确认时只打印将执行的命令。"""
+    _prepare_console()
+    from genius_coder.deploy import apply_rollback
+
+    remote = _ssh_pair(server)[0] if yes else None
+    plan = apply_rollback(server, app_name, confirmed=yes, remote=remote)
+    console.print_json(json.dumps(plan, ensure_ascii=False))
+    if not plan.get("ok") or (yes and not plan.get("applied")):
+        raise typer.Exit(code=1)
+
+
+@schedule_app.command("list")
+def schedule_list() -> None:
+    """列出计划任务。"""
+    _prepare_console()
+    from genius_coder.schedule import load_jobs
+
+    console.print_json(json.dumps(load_jobs(), ensure_ascii=False))
+
+
+@schedule_app.command("add")
+def schedule_add(
+    name: str = typer.Option(..., "--name"),
+    kind: str = typer.Option(..., "--kind", help="backup、audit 或 prompt"),
+    cron: str = typer.Option(..., "--cron"),
+    server: str = typer.Option("", "--server"),
+    remote_path: str = typer.Option("/var/lib/genius-coder", "--path"),
+    workspace: str = typer.Option("", "--workspace", "-w"),
+    prompt: str = typer.Option("", "--prompt"),
+) -> None:
+    """添加一条 cron 任务。"""
+    _prepare_console()
+    from genius_coder.schedule import add_job
+
+    try:
+        job = add_job(name=name, kind=kind, cron=cron, server=server, remote_path=remote_path, workspace=workspace, prompt=prompt)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(job["id"])
+
+
+@schedule_app.command("tick")
+def schedule_tick() -> None:
+    """执行当前分钟到期的任务。Windows 任务计划也会调用这条命令。"""
+    _prepare_console()
+    from genius_coder.schedule import tick
+    from genius_coder.sshutil import run_remote
+
+    config = load_config()
+
+    def remote(server, command: str) -> dict:
+        return run_remote(server, config, command, timeout=config.safety.command_timeout_sec)
+
+    done = tick(config, remote=remote)
+    console.print_json(json.dumps(done, ensure_ascii=False))
+
+
+@schedule_app.command("register")
+def schedule_register(yes: bool = typer.Option(False, "--yes")) -> None:
+    """在 Windows 上注册每分钟一次的任务计划。未确认时只打印命令。"""
+    _prepare_console()
+    from genius_coder.schedule import register_windows_task
+
+    result = register_windows_task(confirmed=yes)
+    console.print_json(json.dumps(result, ensure_ascii=False))
+    if yes and not result.get("ok"):
+        raise typer.Exit(code=1)
+
+
+@review_app.command("run")
+def review_run(
+    workspace: str | None = typer.Option(None, "--workspace", "-w"),
+    fail_on: str = typer.Option("", "--fail-on", help="达到该严重级别时返回非零，例如 high"),
+    no_model: bool = typer.Option(False, "--no-model"),
+) -> None:
+    """审查已暂存的 diff，并运行已安装的 ruff、eslint、semgrep。"""
+    _prepare_console()
+    from genius_coder.providers.registry import build_provider
+    from genius_coder.review import blocking, review, review_prompt
+
+    model = None
+    if not no_model:
+        def model(diff: str) -> str:
+            provider = build_provider(load_config())
+            response = provider.complete([{"role": "user", "content": review_prompt(diff)}], [])
+            return response.text
+
+    report = review(_workspace_or_cwd(workspace), model=model)
+    console.print_json(json.dumps(report, ensure_ascii=False))
+    if fail_on and blocking(report["findings"], fail_on):
+        raise typer.Exit(code=1)
+
+
+@review_app.command("hook")
+def review_hook(
+    workspace: str | None = typer.Option(None, "--workspace", "-w"),
+    yes: bool = typer.Option(False, "--yes"),
+) -> None:
+    """安装 git pre-commit 钩子。未确认时只显示脚本。"""
+    _prepare_console()
+    from genius_coder.review import install_hook
+
+    result = install_hook(_workspace_or_cwd(workspace), confirmed=yes)
+    console.print_json(json.dumps(result, ensure_ascii=False))
+    if not result.get("ok"):
+        raise typer.Exit(code=1)
 
 
 def apply_cli_help() -> None:

@@ -117,6 +117,9 @@ input, textarea, select {
   padding: 9px 16px;
   border: 1px solid transparent;
 }
+.sev-critical, .sev-high { color: var(--danger); }
+.sev-medium { color: var(--amber); }
+.sev-low, .sev-info { color: var(--ink-soft); }
 .primary {
   background: linear-gradient(90deg, #12c2e9, #7b5cff);
   color: white;

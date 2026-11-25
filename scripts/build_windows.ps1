@@ -111,6 +111,9 @@ if (Test-Path $branding) {
     $match = Select-String -Path $branding -Pattern 'VERSION = "([^"]+)"' | Select-Object -First 1
     if ($match) { $version = $match.Matches[0].Groups[1].Value }
 }
+if ($env:GITHUB_REF -like "refs/tags/v*" -and $env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)$') {
+    $version = $Matches[1]
+}
 $download = ""
 $installerUrl = ""
 if ($env:GITHUB_SERVER_URL -and $env:GITHUB_REPOSITORY -and $env:GITHUB_REF -like "refs/tags/*") {

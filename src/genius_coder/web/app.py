@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import uuid
 from pathlib import Path
@@ -187,6 +188,37 @@ class TemplateIn(BaseModel):
 class KeyIn(BaseModel):
     api_key: str
     preset: str | None = None
+
+
+class DeployIn(BaseModel):
+    app: str
+    server: str
+    workspace: str | None = None
+    domain: str = ""
+    email: str = ""
+    port: int | None = None
+    confirmed: bool = False
+
+
+class ScheduleIn(BaseModel):
+    name: str
+    kind: str
+    cron: str
+    server: str = ""
+    remote_path: str = "/var/lib/genius-coder"
+    workspace: str = ""
+    prompt: str = ""
+    channels: list[str] = Field(default_factory=lambda: ["gui", "tray"])
+
+
+class ReviewIn(BaseModel):
+    workspace: str | None = None
+    use_model: bool = True
+    confirmed: bool = False
+
+
+class ConfirmIn(BaseModel):
+    confirmed: bool = False
 
 
 def create_app(provider_factory=None) -> FastAPI:
@@ -867,6 +899,151 @@ def create_app(provider_factory=None) -> FastAPI:
         save_config(config)
         return config.budget.model_dump()
 
+    @app.post("/api/deploy/preview")
+    def deploy_preview(body: DeployIn):
+        from genius_coder.deploy import build_plan
+
+        try:
+            return build_plan(
+                _workspace_root(body.workspace),
+                app_name=body.app,
+                server=body.server,
+                domain=body.domain,
+                email=body.email,
+                port=body.port,
+            )
+        except (ConfigError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/deploy/apply")
+    def deploy_apply(body: DeployIn):
+        from genius_coder.deploy import apply_plan
+
+        try:
+            root = _workspace_root(body.workspace)
+            remote = uploader = None
+            if body.confirmed:
+                remote, uploader = _ssh_pair(body.server)
+            return apply_plan(
+                root,
+                app_name=body.app,
+                server=body.server,
+                domain=body.domain,
+                email=body.email,
+                port=body.port,
+                confirmed=body.confirmed,
+                remote=remote,
+                uploader=uploader,
+            )
+        except (ConfigError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/deploy/rollback")
+    def deploy_rollback(body: DeployIn):
+        from genius_coder.deploy import apply_rollback
+
+        try:
+            remote = _ssh_pair(body.server)[0] if body.confirmed else None
+            return apply_rollback(body.server, body.app, confirmed=body.confirmed, remote=remote)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/schedules")
+    def schedule_list():
+        from genius_coder.schedule import inbox, load_jobs
+
+        return {"jobs": load_jobs(), "inbox": inbox()}
+
+    @app.post("/api/schedules")
+    def schedule_add(body: ScheduleIn):
+        from genius_coder.schedule import add_job
+
+        try:
+            return add_job(
+                name=body.name,
+                kind=body.kind,
+                cron=body.cron,
+                server=body.server,
+                remote_path=body.remote_path,
+                workspace=body.workspace,
+                prompt=body.prompt,
+                channels=body.channels,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/schedules/{job_id}")
+    def schedule_delete(job_id: str):
+        from genius_coder.schedule import remove_job
+
+        return {"ok": remove_job(job_id)}
+
+    @app.get("/api/schedules/history")
+    def schedule_history():
+        from genius_coder.schedule import history
+
+        return {"history": history()}
+
+    @app.post("/api/schedules/tick")
+    def schedule_tick_now():
+        from genius_coder.schedule import tick
+
+        config = load_config()
+
+        def remote(server, command: str):
+            from genius_coder.sshutil import run_remote
+
+            return run_remote(server, config, command, timeout=config.safety.command_timeout_sec)
+
+        return {"ran": tick(config, remote=remote, prompter=_schedule_prompter(app))}
+
+    @app.post("/api/schedules/register")
+    def schedule_register(body: ConfirmIn):
+        from genius_coder.schedule import register_windows_task
+
+        return register_windows_task(confirmed=body.confirmed)
+
+    @app.post("/api/review")
+    def review_now(body: ReviewIn):
+        from genius_coder.review import review
+
+        try:
+            root = _workspace_root(body.workspace)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        model = _review_model(app) if body.use_model else None
+        return review(root, model=model)
+
+    @app.post("/api/review/hook")
+    def review_hook(body: ReviewIn):
+        from genius_coder.review import install_hook
+
+        try:
+            return install_hook(_workspace_root(body.workspace), confirmed=body.confirmed)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if os.environ.get("GENIUS_CODER_SCHEDULE", "1") != "0":
+        stop = threading.Event()
+
+        def _loop() -> None:
+            from genius_coder.schedule import tick
+            from genius_coder.sshutil import run_remote
+
+            while not stop.wait(30):
+                try:
+                    config = load_config()
+
+                    def remote(server, command: str, _config=config):
+                        return run_remote(server, _config, command, timeout=_config.safety.command_timeout_sec)
+
+                    tick(config, remote=remote, prompter=_schedule_prompter(app))
+                except Exception:
+                    continue
+
+        threading.Thread(target=_loop, name="genius-coder-schedule", daemon=True).start()
+        app.state.schedule_stop = stop
+
     return app
 
 
@@ -1016,6 +1193,54 @@ def _fail(record: TaskRecord, message: str) -> None:
         record.status = "error"
         record.error = message
         record.events.append({"type": "error", "text": message})
+
+
+def _ssh_pair(name: str):
+    from genius_coder.config import find_server
+    from genius_coder.i18n import t
+    from genius_coder.sshutil import SSHError, run_remote, upload
+
+    config = load_config()
+    server = find_server(config, name)
+    if server is None:
+        raise HTTPException(status_code=400, detail=t("err.not_found"))
+
+    def remote(command: str) -> dict:
+        try:
+            return run_remote(server, config, command, timeout=config.safety.command_timeout_sec)
+        except SSHError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def uploader(local: Path, remote_path: str) -> None:
+        try:
+            upload(server, config, local, remote_path)
+        except SSHError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return remote, uploader
+
+
+def _review_model(app: FastAPI):
+    from genius_coder.review import review_prompt
+
+    def model(diff: str) -> str:
+        provider = app.state.provider_factory(load_config())
+        response = provider.complete([{"role": "user", "content": review_prompt(diff)}], [])
+        return response.text
+
+    return model
+
+
+def _schedule_prompter(app: FastAPI):
+    def prompter(prompt: str) -> str:
+        try:
+            provider = app.state.provider_factory(load_config())
+            response = provider.complete([{"role": "user", "content": prompt}], [])
+            return response.text
+        except Exception as exc:  # noqa: BLE001 — a scheduled prompt should be recorded, not crash the loop
+            return str(exc)
+
+    return prompter
 
 
 def serve(host: str, port: int) -> None:
