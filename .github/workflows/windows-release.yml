@@ -28,13 +28,25 @@ jobs:
           python-version: "3.12"
 
       - name: 运行测试
+        shell: pwsh
         run: |
+          # System32\bash.exe is the WSL launcher and exits non-zero when no distro is installed.
+          # Git Bash is what the shell test expects.
+          $gitBash = "C:\Program Files\Git\bin"
+          if (Test-Path "$gitBash\bash.exe") {
+            $env:Path = "$gitBash;" + $env:Path
+          }
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev,desktop]"
           python -m pytest
 
       - name: 安装 Inno Setup
-        run: choco install innosetup --no-progress -y
+        shell: pwsh
+        run: |
+          # 3010 means Chocolatey installed the package and requested a reboot.
+          $PSNativeCommandUseErrorActionPreference = $false
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) { exit $LASTEXITCODE }
 
       - name: 打包 exe 和安装包
         shell: pwsh
@@ -62,10 +74,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
+          # A missing release makes `gh release view` exit 1. That must not fail the step.
+          $PSNativeCommandUseErrorActionPreference = $false
           $tag = "${{ github.ref_name }}"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title "天才程序员 $tag" --notes-file dist/manifest.json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           gh release upload $tag --clobber `
             dist/GeniusCoder.exe `
@@ -73,3 +88,4 @@ jobs:
             dist/GeniusCoder-Setup.exe `
             dist/GeniusCoder-Setup.exe.sha256 `
             dist/manifest.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
