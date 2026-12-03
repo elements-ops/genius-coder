@@ -195,6 +195,7 @@ class AppConfig(BaseModel):
     local: "LocalModelConfig" = Field(default_factory=lambda: LocalModelConfig())
     monitor: "MonitorConfig" = Field(default_factory=lambda: MonitorConfig())
     language: str = "zh-CN"
+    theme: str = "dark"
     servers: list[ServerConfig] = Field(default_factory=list)
     toolchain_installer: Installer = "auto"
     toolchain_confirm: bool = True

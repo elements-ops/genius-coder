@@ -8,6 +8,12 @@ let config = null;
 let meta = null;
 let language = "zh-CN";
 let catalogs = { "zh-CN": {}, "en-US": {} };
+let conversations = [];
+let activeConv = null;
+let liveTask = null;
+let pendingFile = null;
+let searchTimer = null;
+let paintGen = 0;
 
 function t(key, vars) {
   const primary = catalogs[language] || {};
@@ -43,9 +49,15 @@ function applyChrome() {
   if (subtitle && meta) subtitle.textContent = `${language === "en-US" ? meta.name_zh : meta.name_en} · ${meta.author}`;
   const toggle = document.querySelector("#lang-toggle");
   if (toggle) toggle.textContent = t("lang.switch");
-  for (const button of nav.querySelectorAll("button[data-i18n]")) {
-    button.textContent = t(button.dataset.i18n);
+  for (const node of document.querySelectorAll("[data-i18n]")) {
+    node.textContent = t(node.dataset.i18n);
   }
+  const themeBtn = document.querySelector("#theme-toggle");
+  if (themeBtn) themeBtn.textContent = document.documentElement.dataset.theme === "light" ? t("theme.to_dark") : t("theme.to_light");
+  const newer = document.querySelector("#new-chat");
+  if (newer) newer.textContent = t("chat.new");
+  const search = document.querySelector("#conv-search");
+  if (search) search.placeholder = t("chat.search_ph");
   const splash = document.querySelector("#splash");
   if (splash) splash.setAttribute("aria-label", t("splash.label"));
   const pill = document.querySelector("#mode-pill");
@@ -87,6 +99,8 @@ async function api(path, options = {}) {
 
 function setView(next) {
   view = next;
+  document.body.dataset.view = view;
+  document.body.classList.remove("nav-open");
   for (const button of nav.querySelectorAll("button")) {
     button.classList.toggle("active", button.dataset.view === view);
   }
@@ -111,8 +125,21 @@ async function loadMeta() {
   document.querySelector("#version-pill").textContent = `v${meta.version}`;
   config = await api("/api/config");
   language = config.language || language;
+  applyTheme(config.theme || localStorage.getItem("genius-theme") || "dark", false);
   applyChrome();
   providers = (await api("/api/providers")).providers;
+  await loadConversations();
+}
+
+function applyTheme(theme, persist) {
+  const next = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("genius-theme", next); } catch (e) {}
+  if (persist) {
+    api("/api/config", { method: "PUT", body: JSON.stringify({ theme: next }) }).then((saved) => { config = saved; }).catch(() => {});
+  }
+  const themeBtn = document.querySelector("#theme-toggle");
+  if (themeBtn && catalogs[language]) themeBtn.textContent = next === "light" ? t("theme.to_dark") : t("theme.to_light");
 }
 
 document.querySelector("#lang-toggle").addEventListener("click", async () => {
@@ -125,35 +152,301 @@ document.querySelector("#lang-toggle").addEventListener("click", async () => {
   setView(view);
 });
 
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function highlight(code, lang) {
+  const escaped = escapeHtml(code);
+  const source = lang || "";
+  if (!/^(py|python|js|javascript|ts|json|bash|sh|ps1|css|html)$/i.test(source) && source) {
+    return escaped;
+  }
+  return escaped
+    .replace(/(^|\n)(#.*)/g, '$1<span class="tok-cmt">$2</span>')
+    .replace(/(\/\/.*$)/gm, '<span class="tok-cmt">$1</span>')
+    .replace(/(&quot;.*?&quot;|&#39;.*?&#39;|`.*?`)/g, '<span class="tok-str">$1</span>')
+    .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-num">$1</span>')
+    .replace(/\b(def|class|return|if|else|elif|for|while|import|from|as|try|except|with|async|await|function|const|let|var|new|true|false|null|None|True|False)\b/g, '<span class="tok-key">$1</span>');
+}
+
+function renderMarkdown(text) {
+  const blocks = [];
+  const source = String(text || "").replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+    blocks.push({ lang: lang || "", code: code.replace(/\n$/, "") });
+    return "\u0000CODE" + (blocks.length - 1) + "\u0000";
+  });
+  let html = escapeHtml(source);
+  html = html.replace(/`([^`]+)`/g, (_, code) => `<code class="inline">${code}</code>`);
+  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/(^|\s)\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  html = html.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  html = html.replace(/^### (.+)$/gm, "<h3>$1</h3>");
+  html = html.replace(/^## (.+)$/gm, "<h3>$1</h3>");
+  html = html.replace(/^# (.+)$/gm, "<h2>$1</h2>");
+  html = html.replace(/^(?:- |\* )(.+)$/gm, "<li>$1</li>");
+  html = html.replace(/(?:<li>[\s\S]*?<\/li>\n?)+/g, (match) => `<ul>${match}</ul>`);
+  html = html.replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br>");
+  html = `<p>${html}</p>`;
+  html = html.replace(/\u0000CODE(\d+)\u0000/g, (_, index) => {
+    const block = blocks[Number(index)];
+    const label = block.lang || "code";
+    return `<div class="codebox"><div class="codebar"><span>${escapeHtml(label)}</span><button type="button" data-copy="1">${t("chat.copy")}</button></div><pre><code class="lang-${escapeHtml(block.lang)}">${highlight(block.code, block.lang)}</code></pre></div>`;
+  });
+  return html;
+}
+
+function mountRich(node, text, typing) {
+  node.classList.toggle("caret", Boolean(typing));
+  node.innerHTML = renderMarkdown(text || "");
+  node.querySelectorAll("[data-copy]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const code = button.parentElement.parentElement.querySelector("code").innerText;
+      try {
+        await navigator.clipboard.writeText(code);
+      } catch (e) {
+        const area = document.createElement("textarea");
+        area.value = code;
+        document.body.append(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      }
+      button.textContent = t("chat.copied");
+    });
+  });
+}
+
+async function loadConversations() {
+  const q = document.querySelector("#conv-search")?.value || "";
+  const data = await api("/api/conversations?q=" + encodeURIComponent(q));
+  conversations = data.conversations || [];
+  renderConvList();
+}
+
+function renderConvList() {
+  const box = document.querySelector("#conv-list");
+  if (!box) return;
+  box.replaceChildren();
+  if (!conversations.length) {
+    box.append(el("div", { class: "conv-empty" }, [t("conv.empty")]));
+    return;
+  }
+  for (const conv of conversations) {
+    const row = el("div", { class: "conv" + (conv.id === activeConv ? " active" : ""), "data-id": conv.id });
+    row.addEventListener("click", () => openConversation(conv.id));
+    const text = el("div", {}, [
+      el("strong", {}, [conv.title || t("conv.untitled")]),
+      el("small", {}, [conv.preview || ""]),
+    ]);
+    const actions = el("span", { class: "conv-actions" }, [
+      el("button", { type: "button", class: "icon-btn", title: t("chat.rename"), onclick: (event) => { event.stopPropagation(); renameConversation(conv); } }, ["✎"]),
+      el("button", { type: "button", class: "icon-btn", title: t("chat.delete"), onclick: (event) => { event.stopPropagation(); deleteConversation(conv); } }, ["✕"]),
+    ]);
+    row.append(text, actions);
+    box.append(row);
+  }
+}
+
+async function openConversation(id) {
+  activeConv = id;
+  taskId = null;
+  liveTask = null;
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  renderConvList();
+  if (view !== "chat") setView("chat");
+  else renderChat();
+}
+
+async function renameConversation(conv) {
+  const title = window.prompt(t("conv.rename_prompt"), conv.title || "");
+  if (title === null) return;
+  await api("/api/conversations/" + conv.id, { method: "PATCH", body: JSON.stringify({ title }) });
+  await loadConversations();
+}
+
+async function deleteConversation(conv) {
+  if (!window.confirm(t("conv.delete_confirm"))) return;
+  await api("/api/conversations/" + conv.id, { method: "DELETE" });
+  if (activeConv === conv.id) activeConv = null;
+  await loadConversations();
+  if (view === "chat") renderChat();
+}
+
+async function ensureConversation(title) {
+  if (activeConv) return activeConv;
+  const created = await api("/api/conversations", { method: "POST", body: JSON.stringify({ title: title || "" }) });
+  activeConv = created.id;
+  await loadConversations();
+  return activeConv;
+}
+
 function renderChat() {
   main.replaceChildren();
-  main.append(
-    el("h2", {}, [t("chat.title")]),
-    el("p", { class: "lead" }, [t("chat.lead")]),
-  );
-  const prompt = el("textarea", { id: "prompt", placeholder: t("chat.placeholder") });
+  const thread = el("div", { class: "thread", id: "thread" });
+  const approval = el("div", { id: "approval" });
+  const prompt = el("textarea", { id: "prompt", rows: "2", placeholder: t("chat.placeholder") });
+  prompt.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      startTask();
+    }
+  });
+  prompt.addEventListener("input", () => {
+    prompt.style.height = "auto";
+    prompt.style.height = Math.min(prompt.scrollHeight, 180) + "px";
+  });
+  const file = el("input", { id: "attach-file", type: "file" });
+  file.addEventListener("change", () => {
+    const chosen = file.files && file.files[0];
+    if (!chosen) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      pendingFile = { name: chosen.name, text: String(reader.result || "") };
+      const chip = document.querySelector("#attach-chip");
+      if (chip) {
+        chip.hidden = false;
+        chip.textContent = chosen.name;
+      }
+    };
+    reader.readAsText(chosen);
+  });
+  const model = el("select", { id: "model-select", "aria-label": t("chat.model") });
   const mode = el("select", { id: "task-mode" }, [
     el("option", { value: "" }, [t("chat.mode.keep")]),
     el("option", { value: "confirm" }, [t("chat.mode.confirm")]),
     el("option", { value: "auto" }, [t("chat.mode.auto")]),
   ]);
-  const workspace = el("input", { id: "task-workspace", placeholder: t("chat.workspace_ph"), value: "" });
-  const log = el("div", { id: "log" });
-  const approval = el("div", { id: "approval" });
+  const workspace = el("input", { id: "task-workspace", placeholder: t("chat.workspace_ph") });
+  const chip = el("span", { id: "attach-chip", class: "attach-chip" }, [pendingFile ? pendingFile.name : ""]);
+  if (!pendingFile) chip.hidden = true;
   main.append(
-    el("div", { class: "stack" }, [
-      el("label", {}, [t("chat.task"), prompt]),
-      el("div", { class: "row" }, [
-        el("label", {}, [t("chat.workspace"), workspace]),
-        el("label", {}, [t("chat.mode"), mode]),
-      ]),
-      el("div", { class: "row" }, [
-        el("button", { class: "primary", type: "button", onclick: () => startTask(log, approval) }, [t("chat.start")]),
+    thread,
+    approval,
+    el("form", { class: "composer", onsubmit: (event) => { event.preventDefault(); startTask(); } }, [
+      el("div", { class: "composer-box" }, [
+        prompt,
+        el("div", { class: "composer-bar" }, [
+          el("button", { type: "button", class: "ghost", onclick: () => file.click() }, [t("chat.attach")]),
+          file,
+          chip,
+          model,
+          mode,
+          workspace,
+          el("button", { type: "submit", class: "primary", id: "send-btn" }, [t("chat.send")]),
+          el("button", { type: "button", class: "danger", id: "stop-btn", disabled: "disabled", onclick: cancelTask }, [t("chat.stop")]),
+          el("span", { class: "hint" }, [t("chat.hint")]),
+        ]),
       ]),
     ]),
-    approval,
-    log,
   );
+  file.hidden = true;
+  paintThread();
+  loadModelChoices(model);
+}
+
+async function loadModelChoices(select) {
+  const current = (config && config.provider && config.provider.model) || "";
+  const add = (id) => {
+    if (![...select.options].some((option) => option.value === id)) {
+      select.append(el("option", { value: id }, [id]));
+    }
+  };
+  if (current) add(current);
+  select.value = current;
+  try {
+    const data = await api("/api/models");
+    for (const item of data.models || []) add(item.id);
+    if (!data.models || !data.models.length) {
+      select.parentElement.append(el("div", { class: "muted" }, [t("models.empty")]));
+    }
+  } catch (error) {
+    select.parentElement.append(el("div", { class: "banner" }, [error.message]));
+  }
+  select.value = current || select.value;
+  select.addEventListener("change", async () => {
+    if (!select.value) return;
+    config = await api("/api/config", { method: "PUT", body: JSON.stringify({ model: select.value }) });
+  });
+}
+
+function paintThread() {
+  const thread = document.querySelector("#thread");
+  if (!thread) return;
+  const gen = ++paintGen;
+  const draw = (item) => {
+    if (gen !== paintGen || !document.querySelector("#thread")) return;
+    thread.replaceChildren();
+    const messages = (item && item.messages) || [];
+    if (!messages.length && !(liveTask && (liveTask.events || []).length)) {
+      thread.append(el("div", { class: "empty-thread" }, [
+        el("img", { src: "/assets/logo-icon.png", alt: "" }),
+        el("h2", {}, [t("chat.title")]),
+        el("p", {}, [t("chat.empty_thread")]),
+      ]));
+    }
+    for (const message of messages) {
+      thread.append(messageBubble(message.role, message.content || "", message.steps || [], false));
+    }
+    if (liveTask && taskId) {
+      const typing = liveTask.status === "running" || liveTask.status === "awaiting_approval";
+      const text = assistantLiveText(liveTask);
+      const steps = (liveTask.events || []).filter((event) => ["thinking", "plan", "tool_start", "tool_end", "notice", "error", "budget"].includes(event.type));
+      if (text || steps.length || typing) thread.append(messageBubble("assistant", text, steps, typing));
+    }
+    thread.scrollTop = thread.scrollHeight;
+  };
+  if (!activeConv) {
+    draw(null);
+    return;
+  }
+  api("/api/conversations/" + activeConv).then(draw).catch((error) => {
+    if (gen !== paintGen) return;
+    thread.append(el("div", { class: "banner" }, [error.message]));
+  });
+}
+
+function assistantLiveText(task) {
+  const tokens = (task.events || []).filter((event) => event.type === "token").map((event) => event.text || "").join("");
+  const finalEvent = [...(task.events || [])].reverse().find((event) => event.type === "final");
+  if (finalEvent && finalEvent.text) return finalEvent.text;
+  if (tokens) return tokens;
+  if (task.error) return task.error;
+  return "";
+}
+
+function messageBubble(role, text, steps, typing) {
+  const user = role === "user";
+  const bubble = el("div", { class: "bubble" });
+  if (user) bubble.textContent = text;
+  else mountRich(bubble, text || (typing ? t("chat.typing") : ""), typing && !text);
+  if (!user && typing && text) bubble.classList.add("caret");
+  const stepsBox = el("div");
+  for (const step of steps || []) {
+    const summary = step.type === "tool_start" || step.type === "tool_end"
+      ? t("chat.tool_card") + " · " + (step.tool || "")
+      : step.type === "thinking"
+        ? t("chat.step", { step: step.step })
+        : step.type === "plan"
+          ? t("chat.step_card")
+          : step.type === "notice"
+            ? step.text || ""
+            : (step.text || step.type || "");
+    const body = step.result || (step.args ? JSON.stringify(step.args, null, 2) : "") || (step.steps ? JSON.stringify(step.steps, null, 2) : "");
+    const card = el("details", { class: "step" }, [el("summary", {}, [summary])]);
+    if (body) card.append(el("pre", {}, [body]));
+    stepsBox.append(card);
+  }
+  const column = el("div", {}, [stepsBox, bubble]);
+  if (user) return el("div", { class: "msg user" }, [column]);
+  return el("div", { class: "msg assistant" }, [
+    el("img", { class: "avatar", src: "/assets/logo-icon.png", alt: "" }),
+    column,
+  ]);
 }
 
 async function cancelTask() {
@@ -220,72 +513,80 @@ async function startTeam(prompt, log) {
   }, 800);
 }
 
-async function startTask(log, approval) {
-  log.replaceChildren();
-  approval.replaceChildren();
-  const prompt = document.querySelector("#prompt").value.trim();
-  if (!prompt) {
-    log.append(el("div", { class: "banner" }, [t("chat.need_prompt")]));
+async function startTask() {
+  const box = document.querySelector("#prompt");
+  const thread = document.querySelector("#thread");
+  if (!box) return;
+  let prompt = box.value.trim();
+  if (!prompt && !(pendingFile && pendingFile.text)) {
+    if (thread) thread.append(el("div", { class: "banner" }, [t("chat.need_prompt")]));
     return;
   }
-  const workspace = document.querySelector("#task-workspace").value.trim();
-  const mode = document.querySelector("#task-mode").value;
+  const attachments = [];
+  if (pendingFile && pendingFile.text) {
+    attachments.push(pendingFile.name);
+    prompt = (prompt ? prompt + "\n\n" : "") + "[附件 " + pendingFile.name + "]\n" + pendingFile.text;
+  }
+  const workspace = (document.querySelector("#task-workspace")?.value || "").trim();
+  const mode = document.querySelector("#task-mode")?.value || "";
   try {
-    const body = { prompt };
+    await ensureConversation(prompt.slice(0, 32));
+    const body = { prompt, conversation_id: activeConv, attachments };
     if (workspace) body.workspace = workspace;
     if (mode) body.mode = mode;
     const created = await api("/api/tasks", { method: "POST", body: JSON.stringify(body) });
     taskId = created.id;
-    log.append(el("div", { class: "event" }, [t("chat.started")]));
-    log.append(el("button", { class: "danger", type: "button", id: "cancel-task", onclick: cancelTask }, [t("chat.stop")]));
-    await refreshTask(log, approval);
-    pollTimer = setInterval(() => refreshTask(log, approval), 800);
+    liveTask = { status: "running", events: [], error: "" };
+    box.value = "";
+    pendingFile = null;
+    const chip = document.querySelector("#attach-chip");
+    if (chip) {
+      chip.hidden = true;
+      chip.textContent = "";
+    }
+    const stop = document.querySelector("#stop-btn");
+    if (stop) stop.disabled = false;
+    await loadConversations();
+    paintThread();
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(() => refreshTask(), 500);
   } catch (error) {
-    log.append(el("div", { class: "banner" }, [error.message]));
+    if (thread) thread.append(el("div", { class: "banner" }, [error.message]));
   }
 }
 
-async function refreshTask(log, approval) {
+async function refreshTask() {
   if (!taskId) return;
   const task = await api(`/api/tasks/${taskId}`);
-  log.replaceChildren();
-  if (!task.events.length && task.status === "running") {
-    log.append(el("div", { class: "event" }, [t("chat.thinking")]));
+  const approval = document.querySelector("#approval");
+  const stop = document.querySelector("#stop-btn");
+  if (stop) stop.disabled = !(task.status === "running" || task.status === "awaiting_approval");
+  if (approval) {
+    approval.replaceChildren();
+    if (task.status === "awaiting_approval" && task.pending) {
+      approval.append(el("div", { class: "approval" }, [
+        el("strong", {}, [t("chat.need_confirm")]),
+        el("p", {}, [task.pending.reason || t("chat.danger_default")]),
+        el("pre", {}, [JSON.stringify(task.pending.args, null, 2)]),
+        el("div", { class: "row" }, [
+          el("button", { class: "primary", type: "button", onclick: () => decide(true) }, [t("chat.allow")]),
+          el("button", { class: "ghost", type: "button", onclick: () => decide(false) }, [t("chat.reject")]),
+        ]),
+      ]));
+    }
   }
-  for (const event of task.events) {
-    if (event.type === "thinking") log.append(el("div", { class: "event" }, [t("chat.step", { step: event.step })]));
-    else if (event.type === "tool_start") log.append(el("div", { class: "event tool" }, [t("chat.calling", { tool: event.tool })]));
-    else if (event.type === "tool_end") {
-      const block = el("div", { class: "event tool" }, [event.ok ? t("chat.tool_done", { tool: event.tool }) : t("chat.tool_fail", { tool: event.tool })]);
-      block.append(el("pre", {}, [event.result || ""]));
-      log.append(block);
-    } else if (event.type === "token") log.append(el("div", { class: "event" }, [event.text || ""]));
-    else if (event.type === "final") log.append(el("div", { class: "event final" }, [el("pre", {}, [event.text || ""])]));
-    else if (event.type === "error") log.append(el("div", { class: "event error" }, [event.text || t("chat.error")]));
-    else if (event.type === "approval_decision") log.append(el("div", { class: "event" }, [event.approved ? t("chat.allowed") : t("chat.denied")]));
-  }
-  if (task.error && !task.events.some((event) => event.type === "error")) {
-    log.append(el("div", { class: "banner" }, [task.error]));
-  }
-  approval.replaceChildren();
-  if (task.status === "awaiting_approval" && task.pending) {
-    const box = el("div", { class: "approval" }, [
-      el("strong", {}, [t("chat.need_confirm")]),
-      el("p", {}, [task.pending.reason || t("chat.danger_default")]),
-      el("pre", {}, [JSON.stringify(task.pending.args, null, 2)]),
-      el("div", { class: "row" }, [
-        el("button", { class: "primary", type: "button", onclick: () => decide(true) }, [t("chat.allow")]),
-        el("button", { class: "ghost", type: "button", onclick: () => decide(false) }, [t("chat.reject")]),
-      ]),
-    ]);
-    approval.append(box);
-  } else if (task.status === "running") {
-    approval.append(el("button", { class: "danger", type: "button", onclick: cancelTask }, [t("chat.stop")]));
-  }
-  if (task.status === "done" || task.status === "error" || task.status === "cancelled") {
+  const terminal = task.status === "done" || task.status === "error" || task.status === "cancelled";
+  if (terminal) {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = null;
+    liveTask = null;
+    taskId = null;
+    await loadConversations();
+    paintThread();
+    return;
   }
+  liveTask = task;
+  paintThread();
 }
 
 async function decide(approved) {
@@ -993,8 +1294,11 @@ async function renderMaintain() {
 
 async function resumeTask(id) {
   const created = await api(`/api/checkpoints/${id}/resume`, { method: "POST", body: "{}" });
-  alert(t("maintain.resumed", { id: created.id }));
+  taskId = created.id;
+  liveTask = { status: "running", events: [], error: "" };
   setView("chat");
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => refreshTask(), 500);
 }
 
 async function runWatch() {
@@ -1173,6 +1477,25 @@ async function renderAbout() {
   main.append(el("h3", {}, [t("about.env")]), table);
   main.append(el("p", { class: "note" }, [t("about.note")]));
 }
+
+document.querySelector("#theme-toggle").addEventListener("click", () => {
+  applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light", true);
+});
+document.querySelector("#new-chat").addEventListener("click", async () => {
+  const created = await api("/api/conversations", { method: "POST", body: "{}" });
+  activeConv = created.id;
+  taskId = null;
+  liveTask = null;
+  await loadConversations();
+  setView("chat");
+});
+document.querySelector("#conv-search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadConversations().catch(() => {}), 200);
+});
+document.querySelector("#brand-home").addEventListener("click", () => setView("chat"));
+document.querySelector("#sidebar-toggle").addEventListener("click", () => document.body.classList.toggle("nav-open"));
+document.querySelector("#backdrop").addEventListener("click", () => document.body.classList.remove("nav-open"));
 
 loadMeta().then(() => {
   setView("chat");

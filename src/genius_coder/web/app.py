@@ -43,9 +43,10 @@ STATIC = Path(__file__).resolve().parent / "static"
 
 
 class TaskRecord:
-    def __init__(self, prompt: str):
+    def __init__(self, prompt: str, conversation_id: str | None = None):
         self.id = "task_" + uuid.uuid4().hex[:12]
         self.prompt = prompt
+        self.conversation_id = conversation_id
         self.status = "running"
         self.events: list[dict] = []
         self.result = ""
@@ -78,6 +79,8 @@ class TaskIn(BaseModel):
     prompt: str
     workspace: str | None = None
     mode: str | None = None
+    conversation_id: str | None = None
+    attachments: list[str] = Field(default_factory=list)
 
 
 class DecisionIn(BaseModel):
@@ -131,6 +134,7 @@ class SettingsIn(BaseModel):
     watch_enabled: bool | None = None
     watch_webhook: str | None = None
     language: str | None = None
+    theme: str | None = None
     local_enabled: bool | None = None
     local_coding_model: str | None = None
     local_reverse_model: str | None = None
@@ -221,6 +225,14 @@ class ConfirmIn(BaseModel):
     confirmed: bool = False
 
 
+class ConversationIn(BaseModel):
+    title: str = ""
+
+
+class ConversationPatch(BaseModel):
+    title: str = ""
+
+
 def create_app(provider_factory=None) -> FastAPI:
     app = FastAPI(title=WINDOW_TITLE)
     app.state.hub = Hub()
@@ -278,6 +290,64 @@ def create_app(provider_factory=None) -> FastAPI:
                 }
             )
         return {"providers": rows}
+
+    @app.get("/api/models")
+    def live_models():
+        config = load_config()
+        try:
+            provider = app.state.provider_factory(config)
+        except ProviderError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        lister = getattr(provider, "list_models", None)
+        if lister is None:
+            return {"models": [{"id": config.provider.model, "owned_by": ""}], "source": "config"}
+        try:
+            models = lister()
+        except ProviderError as exc:
+            status = exc.status_code if exc.status_code and 400 <= exc.status_code < 600 else 502
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
+        return {"models": models, "source": "live", "base_url": config.provider.base_url}
+
+    @app.get("/api/conversations")
+    def conversation_list(q: str = ""):
+        from genius_coder.conversations import list_conversations
+
+        return {"conversations": list_conversations(q)}
+
+    @app.post("/api/conversations")
+    def conversation_create(body: ConversationIn):
+        from genius_coder.conversations import create_conversation
+
+        return create_conversation(body.title)
+
+    @app.get("/api/conversations/{conversation_id}")
+    def conversation_get(conversation_id: str):
+        from genius_coder.conversations import get_conversation
+        from genius_coder.i18n import t
+
+        item = get_conversation(conversation_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail=t("err.not_found"))
+        return item
+
+    @app.patch("/api/conversations/{conversation_id}")
+    def conversation_rename(conversation_id: str, body: ConversationPatch):
+        from genius_coder.conversations import rename_conversation
+        from genius_coder.i18n import t
+
+        item = rename_conversation(conversation_id, body.title)
+        if item is None:
+            raise HTTPException(status_code=404, detail=t("err.not_found"))
+        return item
+
+    @app.delete("/api/conversations/{conversation_id}")
+    def conversation_delete(conversation_id: str):
+        from genius_coder.conversations import delete_conversation
+        from genius_coder.i18n import t
+
+        if not delete_conversation(conversation_id):
+            raise HTTPException(status_code=404, detail=t("err.not_found"))
+        return {"ok": True}
 
     @app.get("/api/config")
     def get_config():
@@ -346,6 +416,12 @@ def create_app(provider_factory=None) -> FastAPI:
                 except ValueError as exc:
                     raise ConfigError(str(exc)) from exc
                 notify(config.language)
+            if body.theme:
+                if body.theme not in {"dark", "light"}:
+                    from genius_coder.i18n import t
+
+                    raise ConfigError(t("err.theme"))
+                config.theme = body.theme
         except ConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         save_config(config)
@@ -483,7 +559,18 @@ def create_app(provider_factory=None) -> FastAPI:
             from genius_coder.i18n import t
 
             raise HTTPException(status_code=400, detail=t("err.mode"))
-        record = TaskRecord(body.prompt.strip())
+        conversation_id = (body.conversation_id or "").strip() or None
+        if conversation_id:
+            from genius_coder.conversations import append_message, get_conversation
+            from genius_coder.i18n import t
+
+            if get_conversation(conversation_id) is None:
+                raise HTTPException(status_code=404, detail=t("err.not_found"))
+            append_message(
+                conversation_id,
+                {"role": "user", "content": body.prompt.strip(), "attachments": body.attachments},
+            )
+        record = TaskRecord(body.prompt.strip(), conversation_id)
         with app.state.hub.lock:
             app.state.hub.tasks[record.id] = record
         thread = threading.Thread(
@@ -1129,8 +1216,10 @@ def _run_task(app: FastAPI, record: TaskRecord, workspace: str | None, mode: str
             should_cancel=lambda: record.cancel.is_set(),
         )
         with record.lock:
-            record.status = "done"
             record.result = result.text
+        _remember_reply(record, error=False)
+        with record.lock:
+            record.status = "done"
     except ProviderError as exc:
         _fail(record, str(exc))
     except Exception as exc:  # noqa: BLE001
@@ -1190,9 +1279,30 @@ def _run_team(app: FastAPI, record: TaskRecord, workspace: str | None) -> None:
 
 def _fail(record: TaskRecord, message: str) -> None:
     with record.lock:
-        record.status = "error"
         record.error = message
+        record.result = message
         record.events.append({"type": "error", "text": message})
+    _remember_reply(record, error=True)
+    with record.lock:
+        record.status = "error"
+
+
+def _remember_reply(record: TaskRecord, *, error: bool) -> None:
+    if not record.conversation_id:
+        return
+    from genius_coder.conversations import append_message
+
+    with record.lock:
+        steps = [
+            event
+            for event in record.events
+            if event.get("type") in {"thinking", "plan", "tool_start", "tool_end", "notice", "error", "budget"}
+        ]
+        text = record.result or record.error
+    append_message(
+        record.conversation_id,
+        {"role": "assistant", "content": text, "steps": steps, "error": error},
+    )
 
 
 def _ssh_pair(name: str):

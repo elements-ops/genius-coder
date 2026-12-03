@@ -8,6 +8,7 @@ import httpx
 
 from genius_coder.branding import APP_ID, VERSION
 from genius_coder.providers.base import LLMResponse, ProviderError, ToolCall, ToolSpec, new_tool_id, parse_arguments
+from genius_coder.providers.httphelp import raise_for_status
 from genius_coder.safety.redact import redact_text
 
 
@@ -115,10 +116,10 @@ class GeminiProvider:
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
                 response = client.post(url, headers=headers, params={"key": self.api_key}, json=payload)
-                response.raise_for_status()
+                raise_for_status(response, vendor="Gemini")
                 data = response.json()
-        except httpx.HTTPStatusError as exc:
-            raise ProviderError(f"Gemini 返回 {exc.response.status_code}：{redact_text(exc.response.text[:500])}") from exc
+        except ProviderError:
+            raise
         except httpx.HTTPError as exc:
             raise ProviderError(f"无法连接 Gemini：{redact_text(str(exc))}") from exc
         if data.get("error"):
@@ -134,9 +135,9 @@ class GeminiProvider:
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
                 with client.stream("POST", url, headers=headers, params={"key": self.api_key, "alt": "sse"}, json=payload) as response:
-                    response.raise_for_status()
+                    raise_for_status(response, vendor="Gemini")
                     yield from read_gemini_stream(response.iter_lines())
-        except httpx.HTTPStatusError as exc:
-            raise ProviderError(f"Gemini 返回 {exc.response.status_code}：{redact_text(exc.response.text[:500])}") from exc
+        except ProviderError:
+            raise
         except httpx.HTTPError as exc:
             raise ProviderError(f"无法连接 Gemini：{redact_text(str(exc))}") from exc

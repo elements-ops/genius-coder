@@ -8,6 +8,7 @@ import httpx
 
 from genius_coder.branding import APP_ID, VERSION
 from genius_coder.providers.base import LLMResponse, ProviderError, ToolCall, ToolSpec, new_tool_id, parse_arguments
+from genius_coder.providers.httphelp import raise_for_status
 from genius_coder.safety.redact import redact_text
 
 
@@ -129,11 +130,10 @@ class OpenAICompatProvider:
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
                 response = client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload)
-                response.raise_for_status()
+                raise_for_status(response, vendor="模型接口")
                 data = response.json()
-        except httpx.HTTPStatusError as exc:
-            body = redact_text(exc.response.text[:500])
-            raise ProviderError(f"模型接口返回 {exc.response.status_code}：{body}") from exc
+        except ProviderError:
+            raise
         except httpx.HTTPError as exc:
             raise ProviderError(f"无法连接模型接口：{redact_text(str(exc))}") from exc
         try:
@@ -160,9 +160,51 @@ class OpenAICompatProvider:
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
                 with client.stream("POST", f"{self.base_url}/chat/completions", headers=headers, json=payload) as response:
-                    response.raise_for_status()
+                    raise_for_status(response, vendor="模型接口")
                     yield from read_openai_stream(response.iter_lines())
-        except httpx.HTTPStatusError as exc:
-            raise ProviderError(f"模型接口返回 {exc.response.status_code}：{redact_text(exc.response.text[:500])}") from exc
+        except ProviderError:
+            raise
         except httpx.HTTPError as exc:
             raise ProviderError(f"无法连接模型接口：{redact_text(str(exc))}") from exc
+
+    def list_models(self) -> list[dict]:
+        headers = {"Accept": "application/json", "User-Agent": f"{APP_ID}/{VERSION}"}
+        if self.api_key and self.api_key != "local":
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        try:
+            with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
+                response = client.get(f"{self.base_url}/models", headers=headers)
+                raise_for_status(response, vendor="模型接口")
+                data = response.json()
+        except ProviderError:
+            raise
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"无法连接模型接口：{redact_text(str(exc))}") from exc
+        except ValueError as exc:
+            raise ProviderError("模型列表不是合法的 JSON。") from exc
+        return _model_rows(data)
+
+
+def _model_rows(data) -> list[dict]:
+    rows = data.get("data") if isinstance(data, dict) else None
+    if rows is None and isinstance(data, dict):
+        rows = data.get("models")
+    if rows is None and isinstance(data, list):
+        rows = data
+    models: list[dict] = []
+    seen: set[str] = set()
+    for item in rows or []:
+        if isinstance(item, str):
+            name = item
+            owned = ""
+        elif isinstance(item, dict):
+            name = str(item.get("id") or item.get("name") or "")
+            owned = str(item.get("owned_by") or item.get("ownedBy") or "")
+        else:
+            continue
+        name = name.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        models.append({"id": name, "owned_by": owned})
+    return models

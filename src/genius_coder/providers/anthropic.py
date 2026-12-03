@@ -8,6 +8,7 @@ import httpx
 
 from genius_coder.branding import APP_ID, VERSION
 from genius_coder.providers.base import LLMResponse, ProviderError, ToolCall, ToolSpec, parse_arguments
+from genius_coder.providers.httphelp import raise_for_status
 from genius_coder.safety.redact import redact_text
 
 
@@ -126,10 +127,10 @@ class AnthropicProvider:
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
                 response = client.post(f"{self.base_url}/v1/messages", headers=headers, json=payload)
-                response.raise_for_status()
+                raise_for_status(response, vendor="Anthropic")
                 data = response.json()
-        except httpx.HTTPStatusError as exc:
-            raise ProviderError(f"Anthropic 返回 {exc.response.status_code}：{redact_text(exc.response.text[:500])}") from exc
+        except ProviderError:
+            raise
         except httpx.HTTPError as exc:
             raise ProviderError(f"无法连接 Anthropic：{redact_text(str(exc))}") from exc
         return parse_anthropic(data)
@@ -148,9 +149,9 @@ class AnthropicProvider:
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
                 with client.stream("POST", f"{self.base_url}/v1/messages", headers=headers, json=payload) as response:
-                    response.raise_for_status()
+                    raise_for_status(response, vendor="Anthropic")
                     yield from read_anthropic_stream(response.iter_lines())
-        except httpx.HTTPStatusError as exc:
-            raise ProviderError(f"Anthropic 返回 {exc.response.status_code}：{redact_text(exc.response.text[:500])}") from exc
+        except ProviderError:
+            raise
         except httpx.HTTPError as exc:
             raise ProviderError(f"无法连接 Anthropic：{redact_text(str(exc))}") from exc

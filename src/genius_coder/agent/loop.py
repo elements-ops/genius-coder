@@ -37,16 +37,32 @@ def _complete(active, messages, tools, emitter, should_cancel):
             raise Cancelled()
         return active.complete(messages, tools)
     response = None
-    for kind, payload in stream(messages, tools):
-        if should_cancel and should_cancel():
-            raise Cancelled()
-        if kind == "token":
-            _emit(emitter, {"type": "token", "text": payload})
-        elif kind == "done":
-            response = payload
+    try:
+        for kind, payload in stream(messages, tools):
+            if should_cancel and should_cancel():
+                raise Cancelled()
+            if kind == "token":
+                _emit(emitter, {"type": "token", "text": payload})
+            elif kind == "done":
+                response = payload
+    except Cancelled:
+        raise
+    except ProviderError as exc:
+        if getattr(exc, "status_code", None):
+            raise
+        return _fallback_complete(active, messages, tools, emitter, should_cancel)
+    except Exception:
+        return _fallback_complete(active, messages, tools, emitter, should_cancel)
     if response is None:
-        raise ProviderError(t("err.stream"))
+        return _fallback_complete(active, messages, tools, emitter, should_cancel)
     return response
+
+
+def _fallback_complete(active, messages, tools, emitter, should_cancel):
+    if should_cancel and should_cancel():
+        raise Cancelled()
+    _emit(emitter, {"type": "notice", "text": t("err.stream_fallback")})
+    return active.complete(messages, tools)
 
 
 @dataclass
