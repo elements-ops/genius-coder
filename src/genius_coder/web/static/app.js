@@ -895,6 +895,7 @@ async function renderLocal() {
     box.append(el("div", { class: "banner" }, [error.message]));
     return;
   }
+  if (status.error) box.append(el("div", { class: "banner" }, [status.error]));
   const hardware = status.hardware || {};
   const gpu = (hardware.gpus || []).map((item) => item.name).join(", ") || t("local.no_gpu");
   const reasoning = el("input", { id: "local-r1", type: "checkbox" });

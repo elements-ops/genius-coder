@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from genius_coder.encodingutil import decode_output
 from genius_coder.i18n import t
 from genius_coder.paths import home
 
@@ -134,7 +135,14 @@ def _clone(url: str, dest: Path, runner) -> None:
     if runner is not None:
         runner(argv, dest)
         return
-    subprocess.run(argv, check=True, capture_output=True, text=True)
+    completed = subprocess.run(argv, check=False, capture_output=True)
+    if completed.returncode != 0:
+        raise subprocess.CalledProcessError(
+            completed.returncode,
+            argv,
+            decode_output(completed.stdout),
+            decode_output(completed.stderr),
+        )
 
 
 def _read_record(path: Path) -> dict | None:

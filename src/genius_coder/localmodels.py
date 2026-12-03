@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 from genius_coder.config import AppConfig, apply_preset
+from genius_coder.encodingutil import decode_output
 from genius_coder.i18n import t
 from genius_coder.paths import ensure_home, home
 
@@ -308,10 +309,10 @@ def _import_security(runners: dict, progress) -> None:
 def _run(argv: list[str], runners: dict, progress, *, model: str, cwd: Path | None = None) -> int:
     if runners.get("run"):
         return int(runners["run"](argv, lambda line: _note(progress, model, line), cwd))
-    process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert process.stdout is not None
     for line in process.stdout:
-        _note(progress, model, line)
+        _note(progress, model, decode_output(line))
     return int(process.wait())
 
 
@@ -344,38 +345,42 @@ def _download(url: str, target: Path, progress) -> None:
 
 def _nvidia_text() -> str:
     try:
-        return subprocess.check_output(
+        raw = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-            text=True,
             timeout=8,
             stderr=subprocess.DEVNULL,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return ""
+    return decode_output(raw)
+
+
+def _on_windows() -> bool:
+    return os.name == "nt"
 
 
 def _wmi_text() -> str:
-    if os.name != "nt":
+    if not _on_windows():
         return ""
     try:
-        return subprocess.check_output(
+        raw = subprocess.check_output(
             ["wmic", "path", "win32_VideoController", "get", "Name,AdapterRAM", "/format:list"],
-            text=True,
             timeout=15,
             stderr=subprocess.DEVNULL,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return ""
+    return decode_output(raw)
 
 
 def _dxdiag_text() -> str:
-    if os.name != "nt":
+    if not _on_windows():
         return ""
     report = Path(os.environ.get("TEMP", ".")) / "genius-coder-dxdiag.txt"
     try:
         subprocess.check_call(["dxdiag", "/t", str(report)], timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return report.read_text(encoding="utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError):
+        return decode_output(report.read_bytes())
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return ""
 
 

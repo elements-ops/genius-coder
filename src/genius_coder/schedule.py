@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from genius_coder.config import AppConfig, find_server
+from genius_coder.encodingutil import decode_output
 from genius_coder.i18n import t
 from genius_coder.paths import ensure_home, home
 from genius_coder.safety.policy import Risk, classify_command
@@ -172,14 +173,16 @@ def _run_process(argv: list[str], cwd: Path) -> dict:
     import subprocess
 
     try:
-        completed = subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, timeout=180, check=False)
+        completed = subprocess.run(argv, cwd=str(cwd), capture_output=True, timeout=180, check=False)
     except FileNotFoundError:
         return {"ok": False, "exit_code": None, "stdout": "", "stderr": f"找不到 {argv[0]}"}
+    stdout = decode_output(completed.stdout)
+    stderr = decode_output(completed.stderr)
     return {
         "ok": completed.returncode in {0, 1},
         "exit_code": completed.returncode,
-        "stdout": completed.stdout[-8000:],
-        "stderr": completed.stderr[-4000:],
+        "stdout": stdout[-8000:],
+        "stderr": stderr[-4000:],
     }
 
 
@@ -338,8 +341,14 @@ def register_windows_task(*, confirmed: bool = False, runner=None) -> dict:
     if runner is None:
         import subprocess
 
-        completed = subprocess.run(argv, capture_output=True, text=True, check=False)
+        completed = subprocess.run(argv, capture_output=True, check=False)
         ok = completed.returncode == 0
-        return {"ok": ok, "applied": ok, "argv": argv, "stdout": completed.stdout, "stderr": completed.stderr}
+        return {
+            "ok": ok,
+            "applied": ok,
+            "argv": argv,
+            "stdout": decode_output(completed.stdout),
+            "stderr": decode_output(completed.stderr),
+        }
     result = runner(argv)
     return {"ok": bool(result.get("ok")), "applied": bool(result.get("ok")), "argv": argv, **result}

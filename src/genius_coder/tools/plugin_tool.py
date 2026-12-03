@@ -5,6 +5,7 @@ from __future__ import annotations
 import shlex
 import subprocess
 
+from genius_coder.encodingutil import decode_output
 from genius_coder.i18n import t
 from genius_coder.plugins import load_enabled
 from genius_coder.tools.base import Tool, ToolContext, obj_schema
@@ -39,6 +40,13 @@ class PluginTool(Tool):
             runner = (ctx.runners or {}).get("process")
             if runner is not None:
                 return runner(shlex.split(command), ctx.workspace, 30)
-            completed = subprocess.run(shlex.split(command), cwd=ctx.workspace, capture_output=True, text=True, timeout=30)
-            return {"ok": completed.returncode == 0, "stdout": completed.stdout, "stderr": completed.stderr}
+            try:
+                completed = subprocess.run(shlex.split(command), cwd=ctx.workspace, capture_output=True, timeout=30)
+            except subprocess.TimeoutExpired as exc:
+                return {"ok": False, "stdout": decode_output(exc.stdout), "stderr": "命令超时。"}
+            return {
+                "ok": completed.returncode == 0,
+                "stdout": decode_output(completed.stdout),
+                "stderr": decode_output(completed.stderr),
+            }
         return {"ok": False, "error": t("plugin.bad_action")}

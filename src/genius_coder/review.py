@@ -9,6 +9,8 @@ import shutil
 import stat
 from pathlib import Path
 
+from genius_coder.encodingutil import decode_output
+
 _SEVERITY = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 _HOOK = """#!/bin/sh
 # 天才程序员 pre-commit。作者：山泽野修
@@ -30,10 +32,10 @@ def staged_diff(workspace: Path, runner=None) -> str:
     if runner is None:
         import subprocess
 
-        completed = subprocess.run(argv, cwd=str(workspace), capture_output=True, text=True, check=False)
+        completed = subprocess.run(argv, cwd=str(workspace), capture_output=True, check=False)
         if completed.returncode != 0:
             return ""
-        return completed.stdout
+        return decode_output(completed.stdout)
     result = runner(argv, workspace)
     return result.get("stdout") or ""
 
@@ -176,8 +178,8 @@ def review(workspace: Path, *, model=None, runner=None, finder=None) -> dict:
         if process is None:
             import subprocess
 
-            completed = subprocess.run(argv, cwd=str(workspace), capture_output=True, text=True, check=False)
-            text = completed.stdout or ""
+            completed = subprocess.run(argv, cwd=str(workspace), capture_output=True, check=False)
+            text = decode_output(completed.stdout)
         else:
             text = (process(argv, workspace).get("stdout") or "")
         parser = {"ruff": parse_ruff, "eslint": parse_eslint, "semgrep": parse_semgrep}[name]

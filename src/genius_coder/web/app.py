@@ -635,14 +635,32 @@ def create_app(provider_factory=None) -> FastAPI:
     def local_status():
         from genius_coder.localmodels import INSTALLER_URL, detect_hardware, install_argv, ollama_installed, recommend
 
-        hardware = detect_hardware(app.state.local_sources)
+        error = ""
+        try:
+            hardware = detect_hardware(app.state.local_sources)
+        except Exception as exc:  # noqa: BLE001 — the page must still render
+            hardware = {"gpus": [], "source": "none", "vram_mb": 0, "vram_gb": 0.0, "ram_gb": 0.0, "disk_free_gb": 0.0}
+            error = f"读取本机硬件信息失败：{exc}"
+        try:
+            plan = recommend(hardware)
+            installed = ollama_installed((app.state.local_runners or {}).get("which"))
+            argv = install_argv("nt")
+            local = load_config().local.model_dump()
+        except Exception as exc:  # noqa: BLE001
+            if not error:
+                error = f"读取本机硬件信息失败：{exc}"
+            plan = {"items": []}
+            installed = False
+            argv = []
+            local = {"enabled": False, "coding_model": "", "reverse_model": "", "pentest_model": ""}
         return {
             "hardware": hardware,
-            "ollama": ollama_installed((app.state.local_runners or {}).get("which")),
-            "installer_argv": install_argv("nt"),
+            "ollama": installed,
+            "installer_argv": argv,
             "installer_url": INSTALLER_URL,
-            "plan": recommend(hardware),
-            "local": load_config().local.model_dump(),
+            "plan": plan,
+            "local": local,
+            "error": error,
         }
 
     @app.post("/api/local/setup")

@@ -6,6 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from genius_coder.encodingutil import decode_output
 from genius_coder.textutil import clip
 from genius_coder.tools.base import Tool, ToolContext, ToolError, obj_schema
 
@@ -43,21 +44,18 @@ def run_process(argv: list[str], cwd: Path, timeout: int, stdin: str | None = No
         completed = subprocess.run(
             argv,
             cwd=str(cwd),
-            input=stdin,
+            input=None if stdin is None else stdin.encode("utf-8"),
             capture_output=True,
             timeout=timeout,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        stdout, _ = clip((exc.stdout or "") if isinstance(exc.stdout, str) else "", 4000)
+        stdout, _ = clip(decode_output(exc.stdout), 4000)
         return {"ok": False, "timed_out": True, "exit_code": None, "stdout": stdout, "stderr": "命令超时。"}
     except FileNotFoundError:
         return {"ok": False, "error": f"找不到可执行文件：{argv[0]}"}
-    stdout, out_cut = clip(completed.stdout or "", 30000)
-    stderr, err_cut = clip(completed.stderr or "", 8000)
+    stdout, out_cut = clip(decode_output(completed.stdout), 30000)
+    stderr, err_cut = clip(decode_output(completed.stderr), 8000)
     return {
         "ok": completed.returncode == 0,
         "exit_code": completed.returncode,
